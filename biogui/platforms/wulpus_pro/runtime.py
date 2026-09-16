@@ -18,7 +18,9 @@ import logging
 # Must match WULPUS_PLATFORM.id in biogui.platforms.wulpus_pro.
 WULPUS_PLATFORM_ID = "wulpus_pro"
 CMD_START_WULPUS = 41
+CMD_STOP_WULPUS = 42
 _CMD_START_WULPUS_PACKET = bytes([CMD_START_WULPUS])
+_CMD_STOP_WULPUS_PACKET = bytes([CMD_STOP_WULPUS])
 
 from .protocol import (
     ACQ_LENGTH_SAMPLES,
@@ -243,7 +245,13 @@ def build_interface_module(
         logging.info("Adding WULPUS dispatcher command to startSeq")
         start_seq.extend(
             [
-                _CMD_START_WULPUS_PACKET + wulpus_config.get_restart_package(),
+                # Sent as its own message, not concatenated onto the restart
+                # package: command_dispatcher.c's START_WULPUS_STREAMING case
+                # (BLE/SD path) only reads data[0] and explicitly discards the
+                # rest of that message, assuming the opcode arrives alone.
+                _CMD_START_WULPUS_PACKET,
+                0.5,
+                wulpus_config.get_restart_package(),
                 0.5,
                 wulpus_config.get_conf_package(),
             ]
@@ -266,7 +274,22 @@ def build_interface_module(
     # See configure_transport() (controllers/data_source_utils.py), which
     # runs later, once the actual data_source_type is known.
 
-    stop_seq = [wulpus_config.get_restart_package()]
+    # Preserve the optional WULPUS dispatcher command declared by the
+    # interface, mirroring startSeq above -- previously this unconditionally
+    # discarded interface_module.stopSeq and rebuilt it without the
+    # STOP_WULPUS_STREAMING opcode at all, so the firmware's STOP_WULPUS_
+    # STREAMING case (which calls wulpus_stop()) never ran and streaming was
+    # silently resumed by the restart package that followed.
+    if _CMD_STOP_WULPUS_PACKET in interface_module.stopSeq:
+        logging.info("Adding WULPUS dispatcher command to stopSeq")
+        stop_seq = [
+            _CMD_STOP_WULPUS_PACKET,
+            0.5,
+            wulpus_config.get_restart_package(),
+        ]
+    else:
+        logging.info("Using default WULPUS stopSeq")
+        stop_seq = [wulpus_config.get_restart_package()]
     num_us_samples = _resolve_num_us_samples(decode_globals, wulpus_config)
     accelerometer_enabled = is_accelerometer_enabled_from_config(wulpus_config)
     get_rx_channel = decode_globals.get("get_rx_channel_for_config", get_rx_channel_for_config)

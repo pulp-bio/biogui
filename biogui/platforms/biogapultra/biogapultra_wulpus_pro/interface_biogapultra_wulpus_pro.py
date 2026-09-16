@@ -65,6 +65,7 @@ chosen DataSourceType, before streaming starts. """
 
 startSeq: list[bytes | float] = [
     bytes([START_WULPUS_STREAMING]),                            # WULPUS platform start command for command dispatcher
+    0.5, 
     wulpus_config.get_restart_package(),    # MSP430 reset
     wulpus_config.get_conf_package(),       # MSP430 config + start
 ]
@@ -74,7 +75,8 @@ interpreted as delays (in seconds) between commands.
 """
 
 stopSeq: list[bytes | float] = [
-    bytes([STOP_WULPUS_STREAMING]),                             # WULPUS platform stop command for command dispatcher
+    bytes([STOP_WULPUS_STREAMING]),        # WULPUS platform stop command for command dispatcher
+    1, 
     wulpus_config.get_restart_package(),  # Send restart command aka stop command,
 ]
 """
