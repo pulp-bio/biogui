@@ -62,6 +62,14 @@ CHANGE_IFGAIN_MMWAVE = 49
 CHANGE_TXPOWER_MMWAVE = 50
 CHANGE_FPS_MMWAVE = 51
 
+# Sense-Trigger (sensors/sense_trigger/, external sync I/O e.g. OptiTrack
+# eSync2). 44-52 are taken by mmWave/SET_BOARD_CONFIG. Payload bytes are
+# 1-based, never 0x00 (see interface_biogapultra_sense_trigger.py):
+#   START: [53, edge, (trigger)]   STOP: [54, (trigger)]
+# Sense packets use header 0x58 / trailer 0x59.
+START_SENSE_STREAMING = 53
+STOP_SENSE_STREAMING = 54
+
 # Deliberately NOT 250/251 (0xFA/0xFB):
 # sensors/wulpus/wulpus_appl.c treats those values as protocol-internal
 # "new config" / "restart" markers embedded in raw MSP430 config bytes
@@ -73,3 +81,15 @@ CHANGE_FPS_MMWAVE = 51
 START_DUMMY_STREAMING = 243
 STOP_DUMMY_STREAMING = 244
 ESP_STOP_COMMAND = 245
+
+# SD write-path isolation test (sd_card_appl.c's "SD write-path isolation
+# test" section): pushes fixed-size dummy chunks straight into the SD write
+# pipeline, independent of any real or dummy sensor. START_SD_FILL_TEST
+# optionally takes a 2-byte NUL-free-encoded period (ms) as data[1:3] (see
+# interface_biogapultra_sdfilltest.py's _encodePeriod() -- NOT plain
+# little-endian, a payload byte of 0x00 was found to make the whole BLE
+# command vanish before reaching the nRF); if omitted, the firmware
+# defaults to SD_FILL_TEST_DEFAULT_PERIOD_MS.
+START_SD_FILL_TEST = 246
+STOP_SD_FILL_TEST = 247
+SET_SD_FILL_PERIOD_MS = 248
