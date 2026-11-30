@@ -240,8 +240,8 @@ class TCPClientDataSourceWorker(DataSourceWorker):
         if self._sock.state() == QAbstractSocket.ConnectedState:
             for c in self._stopSeq:
                 if isinstance(c, (bytes, bytearray)):
-                    self._sock.write(c)
-                    self._sock.flush()
+                    if not self._write_and_drain(c):
+                        break
                 elif isinstance(c, float):
                     QThread.msleep(int(c * 1000))
 
@@ -283,15 +283,51 @@ class TCPClientDataSourceWorker(DataSourceWorker):
 
         for c in self._startSeq:
             if isinstance(c, (bytes, bytearray)):
-                self._sock.write(c)
-                self._sock.flush()
+                sent = self._write_and_drain(c)
             elif isinstance(c, int):
-                self._sock.write(bytes([c]))
-                self._sock.flush()
+                sent = self._write_and_drain(bytes([c]))
             elif isinstance(c, float):
                 QThread.msleep(int(c * 1000))
+                continue
+            else:
+                continue
+            if not sent:
+                # Connection lost mid-sequence: don't start streaming; the
+                # disconnect/error handlers schedule a reconnect, which resends
+                # the whole start sequence.
+                logger.error("TCP client: start sequence aborted, command not sent")
+                return
 
+        logger.info("TCP client start sequence sent")
         self._guard = True
+
+    def _write_and_drain(self, data: bytes, timeout_ms: int = 1000) -> bool:
+        """
+        Write one command and wait until it has fully left the socket.
+
+        - Sending each command on its own (instead of write + flush back to back)
+          keeps the OS from coalescing two commands into one recv() on the
+          device, which would break receivers that recognize a command or
+          marker by its length
+        - Bounded: gives up after ``timeout_ms`` or as soon as the connection is
+          gone, so a link drop mid-sequence cannot hang the worker thread
+
+        Returns
+        -------
+        bool
+            True if all bytes were written, False on timeout or disconnect.
+        """
+        self._sock.write(data)
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while self._sock.bytesToWrite() > 0:
+            if self._sock.state() != QAbstractSocket.ConnectedState:
+                logger.error("TCP client: connection lost while sending a command")
+                return False
+            if time.monotonic() >= deadline:
+                logger.error("TCP client: timeout while sending a command (%d ms)", timeout_ms)
+                return False
+            self._sock.waitForBytesWritten(100)
+        return True
 
     def _on_disconnected(self) -> None:
         logger.info("TCP client disconnected")
@@ -374,7 +410,7 @@ class TCPClientDataSourceWorker(DataSourceWorker):
                     continue
 
             if self._buf.size() < packet_size:
-                logger.info(f"[TCPClient] Waiting for more data: have {self._buf.size()} bytes, need {packet_size} bytes.")
+                logger.info(f"[TCPClient] Waiting for more data for header {buffer_header:#04x}: have {self._buf.size()} bytes, need {packet_size} bytes.")
                 return
 
             if self._tailer_byte is not None:
