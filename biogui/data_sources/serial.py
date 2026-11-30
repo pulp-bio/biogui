@@ -242,6 +242,7 @@ class SerialDataSourceWorker(DataSourceWorker):
         for c in seq:
             if isinstance(c, (bytes, bytearray)):
                 self._serialPort.write(c)
+                logging.info(f"Sent command: {list(c)}")
                 # Block until Qt hands the whole command to the serial driver.
                 while self._serialPort.bytesToWrite() > 0:
                     if not self._serialPort.waitForBytesWritten(100):
