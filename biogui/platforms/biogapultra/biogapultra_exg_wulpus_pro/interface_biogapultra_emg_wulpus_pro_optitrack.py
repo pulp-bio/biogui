@@ -26,9 +26,11 @@ Packets, framed by header byte (packetSize = list of (header, size)):
                        biogapultra_sense_trigger/interface_biogapultra_sense_trigger.py)
 
 Command order:
-- start: WULPUS -> EMG -> IMU -> SENSE (+ TRIGGER active): OptiTrack starts
-  only once EMG/US/IMU are streaming
-- stop:  SENSE (+ TRIGGER idle, final events flushed) -> WULPUS -> EMG -> IMU
+- start: WULPUS -> EMG + IMU (opcode 53, one sync barrier) -> SENSE (57,
+  + TRIGGER active): OptiTrack starts only once EMG/US/IMU are streaming
+- stop:  SENSE (58, + TRIGGER idle, final events flushed) -> WULPUS ->
+  EMG + IMU (54)
+- needs BioGAP firmware with opcodes 53/54 (EMG + IMU) and Sense on 57/58
 
 The gear-icon dialog shows ADS1298, WULPUS PRO and Sense-Trigger settings in
 one window; accepting rebuilds all three.
@@ -58,11 +60,9 @@ from biogui.platforms.biogapultra.biogapultra_sense_trigger.sense_trigger_config
     SenseTriggerConfigWidget,
 )
 from biogui.platforms.biogapultra.connectivity_commands import (
-    START_EMG_STREAMING,
-    START_IMU_STREAMING,
+    START_EMG_IMU_STREAMING,
     START_WULPUS_STREAMING,
-    STOP_EMG_STREAMING,
-    STOP_IMU_STREAMING,
+    STOP_EMG_IMU_STREAMING,
     STOP_WULPUS_STREAMING,
 )
 from biogui.platforms.biogapultra.shared_config_dialog import openDialogShell
@@ -211,8 +211,8 @@ def _build_start_seq(
         bytes([START_WULPUS_STREAMING]),
         wulpus_cfg.get_restart_package(),    # MSP430 reset
         wulpus_cfg.get_conf_package(),       # MSP430 config + start
-        bytes([START_EMG_STREAMING]) + ads_config.to_bytes(ads),
-        bytes([START_IMU_STREAMING]),
+        # EMG + IMU in one command: started together behind one sync barrier
+        bytes([START_EMG_IMU_STREAMING]) + ads_config.to_bytes(ads),
         # Sense last: TRIGGER starts the OptiTrack recording only once
         # EMG/US/IMU are streaming; SENSE is armed before TRIGGER in firmware.
         buildStartCmd(sense),
@@ -226,8 +226,7 @@ def _build_stop_seq(wulpus_cfg: WulpusUssConfig, sense: SenseTriggerConfig) -> l
         buildStopCmd(sense),
         bytes([STOP_WULPUS_STREAMING]),
         wulpus_cfg.get_restart_package(),
-        bytes([STOP_EMG_STREAMING]),
-        bytes([STOP_IMU_STREAMING]),
+        bytes([STOP_EMG_IMU_STREAMING]),
     ]
 
 

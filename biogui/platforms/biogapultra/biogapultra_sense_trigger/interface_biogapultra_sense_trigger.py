@@ -27,8 +27,8 @@ A packet is sent when full, after 100 ms without filling, and on stop, so
 each packet carries a variable number of events: decodeFn returns N rows.
 
 Command payloads (1-based bytes, never 0x00):
-  START_SENSE_STREAMING: [53, edge, (trigger)]
-  STOP_SENSE_STREAMING:  [54, (trigger)]
+  START_SENSE_STREAMING: [57, edge, (trigger)]
+  STOP_SENSE_STREAMING:  [58, (trigger)]
 """
 
 from __future__ import annotations

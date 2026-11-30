@@ -62,13 +62,20 @@ CHANGE_IFGAIN_MMWAVE = 49
 CHANGE_TXPOWER_MMWAVE = 50
 CHANGE_FPS_MMWAVE = 51
 
+# Combined EMG + IMU start/stop, one sync barrier on the board.
+# EMG + US + IMU: send the WULPUS sequence first, then this.
+#   START: [53, ads_config(5)]   STOP: [54]
+START_EMG_IMU_STREAMING = 53
+STOP_EMG_IMU_STREAMING = 54
+
 # Sense-Trigger (sensors/sense_trigger/, external sync I/O e.g. OptiTrack
-# eSync2). 44-52 are taken by mmWave/SET_BOARD_CONFIG. Payload bytes are
-# 1-based, never 0x00 (see interface_biogapultra_sense_trigger.py):
-#   START: [53, edge, (trigger)]   STOP: [54, (trigger)]
+# eSync2). 44-52 are taken by mmWave/SET_BOARD_CONFIG, 53/54 by EMG + IMU.
+# Payload bytes are 1-based, never 0x00 (see
+# interface_biogapultra_sense_trigger.py):
+#   START: [57, edge, (trigger)]   STOP: [58, (trigger)]
 # Sense packets use header 0x58 / trailer 0x59.
-START_SENSE_STREAMING = 53
-STOP_SENSE_STREAMING = 54
+START_SENSE_STREAMING = 57
+STOP_SENSE_STREAMING = 58
 
 # Deliberately NOT 250/251 (0xFA/0xFB):
 # sensors/wulpus/wulpus_appl.c treats those values as protocol-internal
