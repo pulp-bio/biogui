@@ -73,7 +73,7 @@ MEDIUM_NAMES: dict[int, str] = {
 # Delay after the 52 item in startSeq [s]
 START_SEQ_DELAY_S = 0.1
 # Reply wait: SD bring-up ~3-4 s
-REPLY_TIMEOUT_S = 6.0
+REPLY_TIMEOUT_S = 10.0
 REPLY_LEN = 3
 
 
