@@ -79,3 +79,9 @@ def decodeFn(data: bytes) -> dict[str, np.ndarray]:
         "counter":   np.array([[counter]], dtype=np.uint16),
         "timestamp": np.array([[timestamp]], dtype=np.uint32),
     }
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"imu"}
+medium: str = "ble"

@@ -159,3 +159,9 @@ sigInfo: dict = _buildSigInfo(ads_config.DEFAULT_CONFIG)
 
 decodeFn = _buildDecodeFn(ads_config.DEFAULT_CONFIG)
 """Decode one 211-byte EEG packet into ADS_A and ADS_B signal arrays."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"eeg"}
+medium: str = "ble"

@@ -198,8 +198,15 @@ class SerialDataSourceWorker(DataSourceWorker):
         baudRate: int,
         headerByte: int | None = None,
         tailerByte: int | None = None,
+        startReply: tuple[int, int] | None = None,
     ) -> None:
         super().__init__(packetSize, startSeq, stopSeq)
+
+        # Optional (header, length) command reply expected first in the stream
+        # (BioGAP SET_BOARD_CONFIG reply [0x34, result, medium]); dropped once
+        # per start, before framing, so it cannot misalign fixed-size packets.
+        self._startReply = startReply
+        self._startReplyPending = False
 
         self._serialPortName = serialPortName
         self._baudRate = baudRate
@@ -271,6 +278,7 @@ class SerialDataSourceWorker(DataSourceWorker):
         self._clearInputBuffer()
 
         # Send start sequence, set guard flag, and connect readyRead signal
+        self._startReplyPending = self._startReply is not None
         self._sendSequence(self._startSeq)
         logging.info(f"Sent start sequence with len: {len(self._startSeq)}")
         logging.info(f"Start sequence: {self._startSeq}")
@@ -304,6 +312,29 @@ class SerialDataSourceWorker(DataSourceWorker):
 
         logger.info("Serial communication stopped.")
 
+    def _dropStartReply(self) -> bool:
+        """
+        Drop the start reply from the head of the buffer.
+
+        Returns False while undecided (fewer bytes than the reply length and
+        the first byte matches the reply header): wait for more data.
+        """
+        if not self._startReplyPending or self._startReply is None:
+            return True
+        if self._buffer.size() == 0:
+            return False
+        header, length = self._startReply
+        if int.from_bytes(self._buffer[0]) != header:
+            # No reply in front: stream starts with data
+            self._startReplyPending = False
+            return True
+        if self._buffer.size() < length:
+            return False
+        logger.info("Dropped start reply: %s", list(self._buffer.left(length).data()))
+        self._buffer.remove(0, length)
+        self._startReplyPending = False
+        return True
+
     def _collectData(self) -> None:
         """Fill input buffer when data is ready."""
         # Accumulate new data
@@ -312,6 +343,10 @@ class SerialDataSourceWorker(DataSourceWorker):
         # Guard check
         if not self._guard:
             self._buffer.clear()
+            return
+
+        # Drop the expected start reply (only if it is the very first bytes)
+        if not self._dropStartReply():
             return
 
         # Emit all data packets in the buffer

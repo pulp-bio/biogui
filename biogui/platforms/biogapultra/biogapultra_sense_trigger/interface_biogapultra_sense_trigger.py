@@ -174,3 +174,9 @@ stopSeq: list[bytes | float] = _buildStopSeq(DEFAULT_CONFIG)
 
 sigInfo: dict = _buildSigInfo(DEFAULT_CONFIG)
 """Signal definitions: event timestamps, event levels and packet counter."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"sense"}
+medium: str = "ble"

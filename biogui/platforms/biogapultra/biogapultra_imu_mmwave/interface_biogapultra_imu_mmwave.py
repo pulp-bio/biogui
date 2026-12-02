@@ -214,3 +214,9 @@ plus the radar signals."""
 
 decodeFn = _buildDecodeFn(radar.DEFAULT_SETTINGS)
 """Decode one packet of either type."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"imu", "mmwave"}
+medium: str = "ble"

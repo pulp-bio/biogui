@@ -327,3 +327,9 @@ platformConfig = PlatformConfig(
     inlineActionIconName="preferences-system",
     inlineActionToolTip="Configure ADS1298 + WULPUS PRO",
 )
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"emg", "us"}
+medium: str = "ble"

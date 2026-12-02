@@ -265,3 +265,9 @@ def decodeFn(data: bytes) -> dict[str, np.ndarray]:
                 result[signal_name] = np.empty((0, 1), dtype=np.int16)
 
     return result
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"us"}
+medium: str = "ble"
