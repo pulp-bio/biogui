@@ -16,6 +16,8 @@ Usage
     python utils/sd_loader.py D:\\session_05.bin          # report + plots
     python utils/sd_loader.py D:\\                        # latest session_*.bin
     python utils/sd_loader.py D:\\session_05.bin --no-plot --export out.npz
+    python utils/sd_loader.py D:\\session_05.bin --bio run_preview_xxx.bio --no-plot
+        # integrity: every .bio packet found on SD by timestamp, same counter/samples
 
     from utils.sd_loader import load_sd_session
     sd = load_sd_session("D:/session_05.bin")
@@ -356,6 +358,93 @@ def print_report(sd: SdFile) -> None:
     if p.get("sense_rate"):
         rates.append(f"Sense {p['sense_rate']:.1f} edges/s")
     print("Rates (from timestamps): " + ", ".join(rates))
+
+
+# ── SD vs BLE .bio integrity ──────────────────────────────────────────────────
+
+# stream -> (.bio timestamp, .bio counter, extra per-packet fields, .bio sample signals)
+BIO_KEYS = {
+    "EXG": ("emg_timestamp", "emg_counter", {}, ("emg_A", "emg_B")),
+    "WULPUS": ("wulpus_timestamp", "wulpus_counter",
+               {"acquisition_number": "acq_nr", "tx_rx_id": "tx_rx_id"}, ()),
+    "IMU": ("imu_timestamp", "imu_counter", {}, ("acc", "gyro")),
+}
+SAMPLES_PER_PKT = {"EXG": EXG_SAMPLES_PER_PKT, "IMU": IMU_SAMPLES_PER_PKT}
+
+
+def compare_with_bio(sd: SdFile, bio_path: str | Path) -> bool:
+    """
+    Check a BioGUI .bio (BLE or BLE preview) against the SD session by nRF timestamps.
+
+    - Per stream: every .bio packet timestamp must exist on SD
+      (the preview may be thinned -> SD can hold more, not less)
+    - Matched packets: counter (+ acq_nr / tx_rx_id for US) must be equal
+    - EMG / IMU: samples of matched packets must be equal (float tolerance)
+    - Sense: event timestamps of the .bio found on SD
+    -> True if everything in the .bio is found unchanged on SD
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from bio_loader import load_bio_file
+
+    bio = load_bio_file(bio_path).signals
+    print(f"\nIntegrity: {Path(bio_path).name} (BLE) vs {sd.path.name} (SD), matched by nRF timestamp")
+    ok_all, n_checked = True, 0
+
+    for stream, (k_ts, k_cnt, extra, sample_keys) in BIO_KEYS.items():
+        if k_ts not in bio:
+            continue
+        if stream not in sd.streams:
+            print(f"  {stream:6s} in .bio but not on SD -> FAIL")
+            ok_all = False
+            continue
+        n_checked += 1
+        st = sd.streams[stream]
+        b_ts = bio[k_ts]["data"].ravel().astype(np.int64)
+        s_ts = st["ts"].astype(np.int64)
+        # first index of each SD timestamp (stale 1st packet can repeat a ts)
+        order = np.argsort(s_ts, kind="stable")
+        pos = np.searchsorted(s_ts[order], b_ts)
+        pos = np.minimum(pos, len(s_ts) - 1)
+        found = s_ts[order][pos] == b_ts
+        idx = order[pos]                       # SD packet index per .bio packet
+        n_b, n_f = len(b_ts), int(found.sum())
+
+        checks = []
+        cnt_eq = bio[k_cnt]["data"].ravel().astype(np.int64)[found] == st["counter"].astype(np.int64)[idx[found]]
+        checks.append(("counter", int(cnt_eq.sum())))
+        for k_bio, k_sd in extra.items():
+            eq = bio[k_bio]["data"].ravel().astype(np.int64)[found] == st[k_sd].astype(np.int64)[idx[found]]
+            checks.append((k_bio, int(eq.sum())))
+        spp = SAMPLES_PER_PKT.get(stream)
+        for k in sample_keys:
+            b = bio[k]["data"]
+            s = sd.signals[k]["data"]
+            n_pk = min(len(b) // spp, n_b)
+            fb = np.flatnonzero(found[:n_pk])
+            bi = (fb[:, None] * spp + np.arange(spp)).ravel()
+            si = (idx[fb][:, None] * spp + np.arange(spp)).ravel()
+            same = np.isclose(b[bi], s[si], rtol=1e-5, atol=1e-3).all(axis=1).reshape(-1, spp).all(axis=1)
+            checks.append((f"{k} samples", int(same.sum())))
+
+        good = n_f == n_b and all(c == n_f for _, c in checks)
+        ok_all &= good
+        detail = ", ".join(f"{name} {c}/{n_f}" for name, c in checks)
+        print(f"  {stream:6s} {n_f}/{n_b} .bio timestamps matched on SD (SD has {len(s_ts)}); "
+              f"{detail} -> {'OK' if good else 'FAIL'}")
+
+    if "sense_ts" in bio and "SENSE" in sd.streams:
+        n_checked += 1
+        b_ts = bio["sense_ts"]["data"].ravel().astype(np.int64)
+        n_f = int(np.isin(b_ts, sd.streams["SENSE"]["ts"].astype(np.int64)).sum())
+        ok_all &= n_f == len(b_ts)
+        print(f"  SENSE  {n_f}/{len(b_ts)} .bio event timestamps matched on SD "
+              f"-> {'OK' if n_f == len(b_ts) else 'FAIL'}")
+
+    if n_checked == 0:
+        print("  no common stream found -> FAIL")
+        return False
+    print(f"Integrity: {'PASS' if ok_all else 'FAIL'}")
+    return ok_all
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
@@ -755,6 +844,8 @@ def main() -> None:
     ap.add_argument("--imu-odr", type=float, help="board IMU ODR [Hz] (default: from timestamps)")
     ap.add_argument("--max-cols", type=int, default=2000, help="max US frames drawn per view")
     ap.add_argument("--max-points", type=int, default=20000, help="max points per line per view")
+    ap.add_argument("--bio", type=Path, help="BioGUI .bio of the same recording (BLE / preview): "
+                    "check that its packets are on SD, matched by timestamp")
     ap.add_argument("--no-plot", action="store_true", help="report only")
     ap.add_argument("--export", type=Path, help="save signals to this .npz")
     args = ap.parse_args()
@@ -765,6 +856,8 @@ def main() -> None:
     except FileNotFoundError as e:
         sys.exit(str(e))
     print_report(sd)
+    if args.bio:
+        compare_with_bio(sd, args.bio)
 
     if args.export:
         flat = {}
