@@ -25,6 +25,8 @@ limitations under the License.
 from __future__ import annotations
 
 import copy
+import datetime
+import json
 import re
 from pathlib import Path
 from types import MappingProxyType
@@ -48,6 +50,12 @@ from biogui.views import (
     SignalConfigDialog,
     SignalConfigWizard,
     SignalPlotWidget,
+)
+
+from biogui.platforms.biogapultra.board_config import (
+    MEDIUM_NAMES,
+    apply_board_config,
+    is_sd_only,
 )
 
 from .. import data_sources
@@ -308,6 +316,8 @@ class MainController(QObject):
         self._streamingControllers: dict[str, StreamingController] = {}
         self._signalPlotWidgets: dict[str, SignalPlotWidget] = {}
         self._config: dict = {}
+        # BioGAP SD-only sources: data source id -> start time (for the JSON note)
+        self._sdSessionStart: dict[str, datetime.datetime] = {}
 
         # Setup UI data source tree
         self.dataSourceModel = QStandardItemModel(self)
@@ -374,12 +384,26 @@ class MainController(QObject):
         for checkedDataSource in checkedDataSources:
             self._streamingControllers[checkedDataSource].startStreaming()
 
+        # BioGAP SD-only: no stream data, the board records to the SD card
+        sdOnly = [ds for ds in checkedDataSources if self._isSdOnly(ds)]
+        for ds in sdOnly:
+            self._sdSessionStart[ds] = datetime.datetime.now()
+        if sdOnly:
+            self._mainWin.statusBar().showMessage("BioGAP: recording to SD card (no stream data)")
+
     def stopStreaming(self) -> None:
         """Stop streaming."""
         # Stop all StreamingController objects
         checkedDataSources = getCheckedDataSources(self.dataSourceModel)
         for checkedDataSource in checkedDataSources:
             self._streamingControllers[checkedDataSource].stopStreaming()
+
+        # BioGAP SD-only: optional JSON note (start/stop time + configuration)
+        for ds in checkedDataSources:
+            start = self._sdSessionStart.pop(ds, None)
+            if start is not None:
+                self._writeSdNote(ds, start, datetime.datetime.now())
+                self._mainWin.statusBar().showMessage("BioGAP: SD recording stopped", 5000)
 
         # Emit "stop" Qt Signal (for pluggable modules)
         self.streamingStopped.emit()
@@ -433,6 +457,8 @@ class MainController(QObject):
                 "filePath",
                 "plotAfterRun",
                 "postRunPlotConfig",
+                "boardConfig",
+                "sdNotePath",
             )
         }
         interfaceModule = dataSourceConfig["interfaceModule"]
@@ -823,17 +849,21 @@ class MainController(QObject):
         """Run an optional curated platform configuration step and update the interface."""
         currentInterfaceModule = existingInterfaceModule or dataSourceConfig["interfaceModule"]
         platformConfig = self._getPlatformConfig(currentInterfaceModule)
-        if platformConfig is None:
-            return True
+        if platformConfig is not None:
+            configuredInterfaceModule = platformConfig.configureInterfaceModule(
+                self._mainWin,
+                currentInterfaceModule,
+            )
+            if configuredInterfaceModule is None:
+                return False
+            dataSourceConfig["interfaceModule"] = configuredInterfaceModule
 
-        configuredInterfaceModule = platformConfig.configureInterfaceModule(
-            self._mainWin,
-            currentInterfaceModule,
-        )
-        if configuredInterfaceModule is None:
-            return False
-
-        dataSourceConfig["interfaceModule"] = configuredInterfaceModule
+        # BioGAP medium: after any rebuild above (rebuilt modules lose it)
+        # - [52, medium, exg] first in startSeq (dongle media), extras
+        if "boardConfig" in dataSourceConfig:
+            dataSourceConfig["interfaceModule"] = apply_board_config(
+                dataSourceConfig["interfaceModule"], dataSourceConfig["boardConfig"]
+            )
         return True
 
     def _openInlineConfigDialogForDataSource(self, dataSourceId: str) -> None:
@@ -947,9 +977,55 @@ class MainController(QObject):
         display_transport = _strip_streaming_controller_instance_suffix(dataSourceId)
         interfacePath = dataSourceConfig.get("interfacePath", "")
         interfaceName = Path(str(interfacePath)).stem.replace("interface_", "")
-        if interfaceName:
-            return f"{display_transport} [{interfaceName}]"
-        return display_transport
+        label = f"{display_transport} [{interfaceName}]" if interfaceName else display_transport
+        boardConfig = dataSourceConfig.get("boardConfig")
+        if boardConfig is not None:
+            # BioGAP medium tag, e.g. [sd] = recording to SD, no stream data
+            label += f" [{MEDIUM_NAMES.get(boardConfig['medium'], '?')}]"
+        return label
+
+    def _isSdOnly(self, dataSourceId: str) -> bool:
+        """BioGAP SD-only medium: board records to SD, no stream data."""
+        boardConfig = self._config.get(dataSourceId, {}).get("boardConfig")
+        return boardConfig is not None and is_sd_only(boardConfig["medium"])
+
+    def _writeSdNote(
+        self, dataSourceId: str, start: datetime.datetime, stop: datetime.datetime
+    ) -> None:
+        """
+        Write the optional BioGAP SD-only JSON note.
+
+        - only if the user ticked it (``sdNotePath`` set by the dialog)
+        - <dir>/<name>_<start>_sd_note.json, start/stop time + configuration
+        """
+        config = self._config.get(dataSourceId, {})
+        notePath = config.get("sdNotePath")
+        if notePath is None:
+            return
+        notePath = Path(notePath)
+        stamp = start.replace(microsecond=0).isoformat().replace(":", "-").replace("T", "_")
+        outPath = notePath.parent / f"{notePath.name}_{stamp}_sd_note.json"
+        note = {
+            "start": start.isoformat(),
+            "stop": stop.isoformat(),
+            "durationS": (stop - start).total_seconds(),
+            "interface": Path(str(config.get("interfacePath", ""))).stem,
+            "boardConfig": {
+                **config.get("boardConfig", {}),
+                "mediumName": MEDIUM_NAMES.get(config.get("boardConfig", {}).get("medium"), "?"),
+            },
+            "signals": {
+                name: {k: v for k, v in sigConfig.items() if k in ("fs", "nCh", "extras")}
+                for name, sigConfig in config.get("sigsConfigs", {}).items()
+            },
+        }
+        try:
+            outPath.parent.mkdir(parents=True, exist_ok=True)
+            with open(outPath, "w", encoding="utf-8") as f:
+                json.dump(note, f, indent=2, default=str)
+            logging.info("BioGAP SD note written: %s", outPath)
+        except OSError as e:
+            logging.error("BioGAP SD note not written (%s): %s", outPath, e)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """Open inline platform config when the row action button is clicked."""
