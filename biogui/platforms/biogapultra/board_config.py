@@ -10,8 +10,10 @@ Runtime communication medium for BioGAP-Ultra (SET_BOARD_CONFIG, opcode 52).
   ``modalities`` / ``medium``; read here with ``ast`` (no import, no
   file-name parsing)
 - Interface auto-selection from modality ticks + medium
-- ``[52, medium, exg]`` command, prefixed to dongle-based start sequences
-- Dongle handshake: send 52, wait for ``[0x34, result, active_medium]``
+- ``[52, medium, exg]`` command, prefixed to SD start sequences
+- Dongle handshake (SD / WiFi only): send 52, wait for ``[0x34, result, active_medium]``
+- BLE (default) sends no 52 at all: backward compatible with old fw (main),
+  where 52 is not a command and reaches the WULPUS raw-config path
 - Medium / preview flag stored in sigInfo extras
 
 Board config dict (``dataSourceConfig["boardConfig"]``):
@@ -186,8 +188,26 @@ def medium_for(choice: str, preview: bool) -> int:
 
 
 def is_dongle_medium(medium: int) -> bool:
-    """52 goes into startSeq only on BLE-dongle sources (not WiFi/TCP)."""
+    """BLE-dongle data source (BLE, SD*), not WiFi/TCP."""
     return medium != MEDIUM_WIFI
+
+
+def sends_board_config(medium: int) -> bool:
+    """
+    52 is sent only for non-BLE media (backward compatibility with old fw).
+
+    - BLE: never sent (board boots on BLE). Old fw (main) has no 52: it falls
+      into the WULPUS raw-config path (default:), and after any US session
+      re-arms the MSP430 (HOST_LINK_RDY) -> must not see 52
+    - SD / WiFi: need the new fw anyway -> handshake at OK
+    - Side effect: after an SD/WiFi session, BLE needs a board reboot
+    """
+    return medium != MEDIUM_BLE
+
+
+def sends_board_config_in_start_seq(medium: int) -> bool:
+    """52 as first startSeq item: SD media over the dongle (not BLE, not WiFi/TCP)."""
+    return sends_board_config(medium) and is_dongle_medium(medium)
 
 
 def is_sd_only(medium: int) -> bool:
@@ -219,9 +239,9 @@ def strip_board_config(seq: list[bytes | float]) -> list[bytes | float]:
 
 
 def with_board_config(seq: list[bytes | float], medium: int, exg: int) -> list[bytes | float]:
-    """[52, medium, exg] + delay as first items (dongle media); stripped for WiFi."""
+    """[52, medium, exg] + delay as first items (SD media only); stripped for BLE / WiFi."""
     seq = strip_board_config(seq)
-    if not is_dongle_medium(medium):
+    if not sends_board_config_in_start_seq(medium):
         return seq
     return [board_config_cmd(medium, exg), START_SEQ_DELAY_S, *seq]
 
@@ -240,8 +260,8 @@ def default_board_config(modalities: set[str] | frozenset[str] = frozenset()) ->
 def apply_board_config(module: InterfaceModule, board_cfg: dict | None) -> InterfaceModule:
     """
     New InterfaceModule with:
-    - startSeq: [52, medium, exg] + delay first (dongle media only)
-    - startReply: (0x34, 3) so the serial worker drops the reply
+    - startSeq: [52, medium, exg] + delay first (SD media only, never BLE)
+    - startReply: (0x34, 3) so the serial worker drops the reply (only if 52 is sent)
     - sigInfo extras: biogap_medium / biogap_preview
     Idempotent. board_cfg None -> BLE default (old flows stay valid).
     """
@@ -256,7 +276,7 @@ def apply_board_config(module: InterfaceModule, board_cfg: dict | None) -> Inter
         module,
         startSeq=with_board_config(module.startSeq, medium, exg),
         sigInfo=sig_info,
-        startReply=(SET_BOARD_CONFIG_REPLY, REPLY_LEN) if is_dongle_medium(medium) else None,
+        startReply=(SET_BOARD_CONFIG_REPLY, REPLY_LEN) if sends_board_config_in_start_seq(medium) else None,
     )
 
 

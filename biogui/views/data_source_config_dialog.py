@@ -731,7 +731,7 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
     def _biogapAccept(self) -> bool:
         """
         BioGAP part of OK:
-        - board config from the dialog, [52, medium, exg] handshake
+        - board config from the dialog, [52, medium, exg] handshake (SD / WiFi only)
         - SD only: no .bio, optional JSON note path
         - SD + preview with file saving: .bio name marked "_preview"
         """
@@ -759,6 +759,11 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
             filePath = self._dataSourceConfig["filePath"]
             if not filePath.name.endswith("_preview"):
                 self._dataSourceConfig["filePath"] = filePath.with_name(filePath.name + "_preview")
+
+        # BLE: no 52, no port opened at OK (same as before; safe with old fw)
+        if not board_config.sends_board_config(medium):
+            self._dataSourceConfig["boardConfig"] = boardCfg
+            return True
 
         result = self._biogapHandshake(boardCfg)
         if not result.ok:
