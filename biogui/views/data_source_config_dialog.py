@@ -760,8 +760,11 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
             if not filePath.name.endswith("_preview"):
                 self._dataSourceConfig["filePath"] = filePath.with_name(filePath.name + "_preview")
 
-        # BLE: no 52, no port opened at OK (same as before; safe with old fw)
-        if not board_config.sends_board_config(medium):
+        # BLE: no 52, no port opened at OK (same as before; safe with old fw),
+        # unless this session moved the board off BLE: then [52, BLE] switches it back
+        if not board_config.sends_board_config(medium) and not board_config.needs_ble_restore(
+            boardCfg["donglePort"], medium
+        ):
             self._dataSourceConfig["boardConfig"] = boardCfg
             return True
 
@@ -776,6 +779,7 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
             )
             return False
 
+        board_config.note_medium_set(boardCfg["donglePort"], medium)
         self._dataSourceConfig["boardConfig"] = boardCfg
         return True
 
