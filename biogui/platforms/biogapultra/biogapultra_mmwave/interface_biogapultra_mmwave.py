@@ -124,3 +124,9 @@ per-frame ADC level."""
 
 decodeFn = _buildDecodeFn(radar.DEFAULT_SETTINGS)
 """Reassemble radar frames from BLE packets and decode them."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"mmwave"}
+medium: str = "ble"

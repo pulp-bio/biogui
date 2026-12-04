@@ -218,3 +218,9 @@ sigInfo: dict = _buildSigInfo(ads_config.DEFAULT_CONFIG)
 
 decodeFn = _buildDecodeFn(ads_config.DEFAULT_CONFIG)
 """Decode one BLE packet from the combined EEG + MIC stream."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"eeg", "mic"}
+medium: str = "ble"

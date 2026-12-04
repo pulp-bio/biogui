@@ -62,6 +62,31 @@ CHANGE_IFGAIN_MMWAVE = 49
 CHANGE_TXPOWER_MMWAVE = 50
 CHANGE_FPS_MMWAVE = 51
 
+# Runtime communication medium (board boots in BLE; not persisted).
+#   CMD:   [52, medium, exg], exactly 3 bytes, all values 1-based
+#          (a 0x00 byte vanishes in the BLE dongle)
+#   REPLY: [0x34, result, active_medium], raw over the dongle serial
+#   - accepted only while idle (no stream running)
+#   - SD bring-up can take ~3-4 s before the reply
+#   - WiFi: sent over the BLE dongle; start/stop then go over TCP
+SET_BOARD_CONFIG = 52
+SET_BOARD_CONFIG_REPLY = 0x34
+
+MEDIUM_BLE = 1
+MEDIUM_WIFI = 2
+MEDIUM_SD = 3
+MEDIUM_SD_BLE = 4           # SD + full BLE stream
+MEDIUM_SD_BLE_PREVIEW = 5   # SD gets everything, BLE a thinned preview
+
+EXG_EMG = 1                 # exg: WiFi power sequencing only
+EXG_EEG = 2
+EXG_NONE = 3
+
+BOARD_CONFIG_OK = 1
+BOARD_CONFIG_BUSY = 2       # a stream is running, medium unchanged
+BOARD_CONFIG_HW_MISSING = 3 # no SD card / bring-up failed / WiFi<->SD pin conflict
+BOARD_CONFIG_NOT_COMPILED = 4
+
 # Combined EMG + IMU start/stop, one sync barrier on the board.
 # EMG + US + IMU: send the WULPUS sequence first, then this.
 #   START: [53, ads_config(5)]   STOP: [54]
@@ -69,7 +94,7 @@ START_EMG_IMU_STREAMING = 53
 STOP_EMG_IMU_STREAMING = 54
 
 # Sense-Trigger (sensors/sense_trigger/, external sync I/O e.g. OptiTrack
-# eSync2). 44-52 are taken by mmWave/SET_BOARD_CONFIG, 53/54 by EMG + IMU.
+# eSync2). 44-51 are taken by mmWave, 52 by SET_BOARD_CONFIG, 53/54 by EMG + IMU.
 # Payload bytes are 1-based, never 0x00 (see
 # interface_biogapultra_sense_trigger.py):
 #   START: [57, edge, (trigger)]   STOP: [58, (trigger)]

@@ -57,6 +57,11 @@ class InterfaceModule:
     wifiPacketSize: int | list[tuple[int, int]] = 0
     stripTransportFraming: bool = False
 
+    startReply: tuple[int, int] | None = None
+    """(header, length) of a command reply expected at the very start of the
+    serial stream (e.g. BioGAP SET_BOARD_CONFIG -> [0x34, result, medium]);
+    the serial worker drops it before packet framing. None: nothing expected."""
+
 
 @dataclass
 class SigData:

@@ -65,6 +65,11 @@ def configure_transport(
         active_transport = "ble"
 
         if data_source_type == data_sources.DataSourceType.SERIAL:
+            # Command reply at the start of the stream (BioGAP 52 -> 0x34
+            # reply): dropped by the worker before framing.
+            if interface_module.startReply is not None:
+                worker_args["startReply"] = interface_module.startReply
+
             # Give the serial worker the framing bytes so it can resync: a fixed
             # packetSize is only trustworthy while the stream stays aligned, and
             # one dropped byte otherwise cuts every later packet across two real

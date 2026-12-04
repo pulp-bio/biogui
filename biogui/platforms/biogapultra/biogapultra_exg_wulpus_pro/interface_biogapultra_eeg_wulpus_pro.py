@@ -345,3 +345,9 @@ platformConfig = PlatformConfig(
 )
 """Opens the ADS1298 + WULPUS PRO settings dialog before acquisition, and from
 the source's inline configure action."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"eeg", "us"}
+medium: str = "ble"

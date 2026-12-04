@@ -242,3 +242,9 @@ sigInfo: dict = _buildSigInfo(ads_config.DEFAULT_CONFIG, radar.DEFAULT_SETTINGS)
 
 decodeFn = _buildDecodeFn(ads_config.DEFAULT_CONFIG, radar.DEFAULT_SETTINGS)
 """Decode one packet of either type."""
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"eeg", "mmwave"}
+medium: str = "ble"

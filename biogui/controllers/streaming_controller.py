@@ -531,6 +531,8 @@ class StreamingController(QObject):
                 "sigsConfigs",
                 "plotAfterRun",
                 "postRunPlotConfig",
+                "boardConfig",
+                "sdNotePath",
             )
         }
         interfaceModule: InterfaceModule = dataSourceConfig["interfaceModule"]

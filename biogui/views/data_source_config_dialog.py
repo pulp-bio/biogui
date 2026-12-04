@@ -19,9 +19,24 @@ import traceback
 from pathlib import Path
 from sys import platform
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QMessageBox, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtSerialPort import QSerialPortInfo
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QWidget,
+)
 
 from biogui import data_sources, paths
+from biogui.platforms.biogapultra import board_config
 from biogui.platforms.wulpus.runtime import isolate_wulpus_interface_module
 from biogui.platforms.wulpus_pro.runtime import (
     isolate_wulpus_interface_module as isolate_wulpus_pro_interface_module,
@@ -284,9 +299,16 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
         self.plotAfterRunCheckBox = QCheckBox("Enable post-run plotting", self.fileSavingGroupBox)
         self.formLayout_2.addRow(self.plotAfterRunCheckBox)
 
+        # BioGAP-Ultra: medium + sensing-modality ticks (shown only for it)
+        self._biogapCatalog = board_config.load_catalog()
+        self._biogapSuppress = False
+        self._buildBiogapBox()
+
         # Pre-fill with provided configuration
         if kwargs:
-            self._prefill(kwargs)
+            self._prefill(kwargs)  # sets the BioGAP box too
+        else:
+            self._updateBiogapVisibility()
 
     @property
     def dataSourceConfig(self) -> dict:
@@ -314,9 +336,212 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
             self.setTabOrder(tabOrderedFields[i - 1], tabOrderedFields[i])
         self.setTabOrder(tabOrderedFields[-1], self.fileSavingGroupBox)
 
+    # ── BioGAP-Ultra medium / modality section ─────────────────────────────
+
+    _BIOGAP_MEDIA = (
+        ("Serial port (BLE dongle)", "ble"),
+        ("Wi-Fi", "wifi"),
+        ("SD card", "sd"),
+    )
+
+    def _buildBiogapBox(self) -> None:
+        """Build the BioGAP group box (inserted above the data source widget)."""
+        box = QGroupBox("BioGAP-Ultra", self)
+        form = QFormLayout(box)
+
+        self.biogapMediumComboBox = QComboBox(box)
+        for label, choice in self._BIOGAP_MEDIA:
+            self.biogapMediumComboBox.addItem(label, choice)
+        form.addRow("Data source:", self.biogapMediumComboBox)
+
+        self.biogapPreviewCheckBox = QCheckBox(
+            "BLE preview (SD gets everything, BLE a thinned preview)", box
+        )
+        form.addRow(self.biogapPreviewCheckBox)
+
+        self.biogapSdNoteCheckBox = QCheckBox(
+            "Save JSON note (start/stop time + configuration)", box
+        )
+        form.addRow(self.biogapSdNoteCheckBox)
+
+        self.biogapDonglePortComboBox = QComboBox(box)
+        form.addRow("BLE dongle port:", self.biogapDonglePortComboBox)
+
+        # Ticks: only modalities some interface declares
+        declared = set().union(*(e.modalities for e in self._biogapCatalog)) if self._biogapCatalog else set()
+        ticksLayout = QHBoxLayout()
+        self.biogapModalityCheckBoxes: dict[str, QCheckBox] = {}
+        for mod, label in board_config.MODALITY_LABELS.items():
+            if mod not in declared:
+                continue
+            cb = QCheckBox(label, box)
+            cb.toggled.connect(lambda checked, m=mod: self._onBiogapTickToggled(m, checked))
+            ticksLayout.addWidget(cb)
+            self.biogapModalityCheckBoxes[mod] = cb
+        ticksLayout.addStretch()
+        form.addRow("Sensing:", ticksLayout)
+
+        self.biogapStatusLabel = QLabel(box)
+        self.biogapStatusLabel.setWordWrap(True)
+        form.addRow(self.biogapStatusLabel)
+
+        self._biogapForm = form
+        self.biogapGroupBox = box
+        # verticalLayout: 0 formLayout, 1 dataSourceConfigContainer, ...
+        self.verticalLayout.insertWidget(1, box)
+
+        self.biogapMediumComboBox.currentIndexChanged.connect(self._onBiogapMediumChanged)
+        self.biogapPreviewCheckBox.toggled.connect(lambda _: self._biogapUpdateOptions())
+
+    def _isBiogapSelected(self) -> bool:
+        return self.interfaceModuleComboBox.currentText() == board_config.PLATFORM_NAME
+
+    def _biogapChoice(self) -> str:
+        return self.biogapMediumComboBox.currentData() or "ble"
+
+    def _biogapMedium(self) -> int:
+        return board_config.medium_for(self._biogapChoice(), self.biogapPreviewCheckBox.isChecked())
+
+    def _biogapModalities(self) -> set[str]:
+        return {m for m, cb in self.biogapModalityCheckBoxes.items() if cb.isChecked()}
+
+    def _updateBiogapVisibility(self) -> None:
+        """Show the BioGAP box only for biogapultra; data source follows the medium."""
+        visible = self._isBiogapSelected()
+        self.biogapGroupBox.setVisible(visible)
+        self.dataSourceComboBox.setEnabled(not visible)
+        if visible:
+            self.formLayout.setRowVisible(self.interfaceVariantComboBox, False)
+            self._biogapSyncDataSource()
+            self._biogapUpdateOptions()
+        else:
+            self.fileSavingGroupBox.setEnabled(True)
+
+    def _biogapSyncDataSource(self) -> None:
+        """BLE / SD -> Serial port (dongle); Wi-Fi -> TCP client (ESP SoftAP)."""
+        target = (
+            data_sources.DataSourceType.TCPCLIENT
+            if self._biogapChoice() == "wifi"
+            else data_sources.DataSourceType.SERIAL
+        ).value
+        if self.dataSourceComboBox.currentText() != target:
+            self.dataSourceComboBox.setCurrentText(target)
+
+    def _biogapUpdateOptions(self) -> None:
+        """Option rows, file saving and status text for the current medium."""
+        choice = self._biogapChoice()
+        sd = choice == "sd"
+        sdOnly = sd and not self.biogapPreviewCheckBox.isChecked()
+        self._biogapForm.setRowVisible(self.biogapPreviewCheckBox, sd)
+        self._biogapForm.setRowVisible(self.biogapSdNoteCheckBox, sdOnly)
+        self._biogapForm.setRowVisible(self.biogapDonglePortComboBox, choice == "wifi")
+        if choice == "wifi" and self.biogapDonglePortComboBox.count() == 0:
+            self.biogapDonglePortComboBox.addItems(
+                [p.portName() for p in QSerialPortInfo.availablePorts()]
+            )
+
+        # SD only: no stream data -> no .bio
+        if sdOnly:
+            self.fileSavingGroupBox.setChecked(False)
+        self.fileSavingGroupBox.setEnabled(not sdOnly)
+        self._biogapUpdateStatus()
+
+    def _biogapUpdateStatus(self, error: str = "") -> None:
+        choice = self._biogapChoice()
+        if choice == "wifi":
+            mode = "Wi-Fi: SET_BOARD_CONFIG goes once over the BLE dongle at OK; start/stop over TCP."
+        elif choice == "sd" and self.biogapPreviewCheckBox.isChecked():
+            mode = "SD + BLE preview: full data on SD; a saved .bio holds the preview only."
+        elif choice == "sd":
+            mode = "SD only: recording to SD. No stream data, no .bio file."
+        else:
+            mode = "BLE: stream over the dongle."
+        if not error:
+            interfacePath = self._dataSourceConfig.get("interfacePath")
+            if board_config.is_biogapultra_path(interfacePath):
+                error = f"Interface: {Path(interfacePath).stem.replace('interface_', '')}"
+        self.biogapStatusLabel.setText(f"{mode}\n{error}" if error else mode)
+
+    def _onBiogapMediumChanged(self, _index: int) -> None:
+        self._biogapSyncDataSource()
+        self._biogapUpdateOptions()
+        self._biogapSelectInterface()
+
+    def _onBiogapTickToggled(self, modality: str, checked: bool) -> None:
+        # EMG and EEG never together: ticking one clears the other
+        other = {"emg": "eeg", "eeg": "emg"}.get(modality)
+        if checked and other in self.biogapModalityCheckBoxes:
+            cb = self.biogapModalityCheckBoxes[other]
+            cb.blockSignals(True)
+            cb.setChecked(False)
+            cb.blockSignals(False)
+        self._biogapSelectInterface()
+
+    def _biogapSelectInterface(self) -> str:
+        """Auto-select the interface from ticks + medium. Returns the error, if any."""
+        if self._biogapSuppress:
+            return ""
+        entry, err = board_config.select_interface(
+            self._biogapCatalog, self._biogapModalities(), self._biogapMedium()
+        )
+        if entry is None:
+            self._dataSourceConfig.pop("interfaceModule", None)
+            self._dataSourceConfig.pop("interfacePath", None)
+            self._biogapUpdateStatus(err)
+            return err
+        current = self._dataSourceConfig.get("interfacePath")
+        if current is None or Path(current).resolve() != entry.path.resolve():
+            self._loadAndStoreInterface(entry.path, fromBrowsing=False)
+        self._biogapUpdateStatus()
+        return ""
+
+    def _makeDonglePort(self, portName: str, baudRate: int) -> board_config.DonglePort:
+        """Dongle port for the 52 handshake (overridable in checks)."""
+        return board_config.QtDonglePort(portName, baudRate)
+
+    def _biogapValidate(self, dataSourceConfig: dict) -> tuple[dict | None, str]:
+        """Board config for the current choice, or (None, error)."""
+        err = self._biogapSelectInterface()
+        if err:
+            return None, err
+        modalities = self._biogapModalities()
+        medium = self._biogapMedium()
+        if medium == board_config.MEDIUM_WIFI:
+            portName = self.biogapDonglePortComboBox.currentText()
+            baudRate = 115200
+        else:
+            portName = dataSourceConfig.get("serialPortName", "")
+            baudRate = dataSourceConfig.get("baudRate", 115200)
+        if not portName:
+            return None, "Select the BLE dongle serial port."
+        return {
+            "medium": medium,
+            "exg": board_config.exg_for(modalities),
+            "preview": medium == board_config.MEDIUM_SD_BLE_PREVIEW,
+            "sdNote": board_config.is_sd_only(medium) and self.biogapSdNoteCheckBox.isChecked(),
+            "donglePort": portName,
+            "dongleBaud": baudRate,
+        }, ""
+
+    def _biogapHandshake(self, boardCfg: dict) -> board_config.HandshakeResult:
+        """Open the dongle briefly, send [52, medium, exg], read the 0x34 reply."""
+        port = self._makeDonglePort(boardCfg["donglePort"], boardCfg["dongleBaud"])
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return board_config.run_handshake(port, boardCfg["medium"], boardCfg["exg"])
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    # ───────────────────────────────────────────────────────────────────────
+
     def _onPlatformSelected(self, index: int) -> None:
         """Handle platform selection from the Interface ComboBox."""
         itemSelected = self.interfaceModuleComboBox.itemText(index)
+        self._updateBiogapVisibility()
+        if itemSelected == board_config.PLATFORM_NAME:
+            # Interface follows the modality ticks + medium (no Shield row)
+            self._biogapSelectInterface()
+            return
         if itemSelected == self._BROWSE_INTERFACE:
             self.formLayout.setRowVisible(self.interfaceVariantComboBox, False)
             interfacePath = self._browseInterfaceModule()
@@ -419,6 +644,23 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
 
     def _validateDialog(self) -> None:
         """Validate user input in the form."""
+        biogap = self._isBiogapSelected()
+        if biogap:
+            # Re-run the auto-selection: "not possible" beats "no interface"
+            err = self._biogapSelectInterface()
+            if err:
+                QMessageBox.critical(
+                    self,
+                    "Invalid signal configuration",
+                    err,
+                    buttons=QMessageBox.Retry,  # type: ignore
+                    defaultButton=QMessageBox.Retry,  # type: ignore
+                )
+                return
+        else:
+            self._dataSourceConfig.pop("boardConfig", None)
+            self._dataSourceConfig.pop("sdNotePath", None)
+
         # 1. Interface module
         if "interfaceModule" not in self._dataSourceConfig:
             QMessageBox.critical(
@@ -475,10 +717,67 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
                 )
                 return
             self._dataSourceConfig["filePath"] = self._outDirPath / outFileName
+        else:
+            self._dataSourceConfig.pop("filePath", None)
 
         self._dataSourceConfig["plotAfterRun"] = self.plotAfterRunCheckBox.isChecked()
 
+        # 4. BioGAP: medium handshake over the dongle; error -> dialog stays open
+        if biogap and not self._biogapAccept():
+            return
+
         self.accept()
+
+    def _biogapAccept(self) -> bool:
+        """
+        BioGAP part of OK:
+        - board config from the dialog, [52, medium, exg] handshake (SD / WiFi only)
+        - SD only: no .bio, optional JSON note path
+        - SD + preview with file saving: .bio name marked "_preview"
+        """
+        boardCfg, err = self._biogapValidate(self._dataSourceConfig)
+        if boardCfg is None:
+            QMessageBox.critical(
+                self,
+                "Invalid signal configuration",
+                err,
+                buttons=QMessageBox.Retry,  # type: ignore
+                defaultButton=QMessageBox.Retry,  # type: ignore
+            )
+            return False
+
+        medium = boardCfg["medium"]
+        self._dataSourceConfig.pop("sdNotePath", None)
+        if board_config.is_sd_only(medium):
+            self._dataSourceConfig.pop("filePath", None)
+            if boardCfg["sdNote"]:
+                noteName = self.fileNameTextField.text() or "run"
+                self._dataSourceConfig["sdNotePath"] = (
+                    self._outDirPath or paths.DATARUNTIME_DIR
+                ) / noteName
+        elif medium == board_config.MEDIUM_SD_BLE_PREVIEW and "filePath" in self._dataSourceConfig:
+            filePath = self._dataSourceConfig["filePath"]
+            if not filePath.name.endswith("_preview"):
+                self._dataSourceConfig["filePath"] = filePath.with_name(filePath.name + "_preview")
+
+        # BLE: no 52, no port opened at OK (same as before; safe with old fw)
+        if not board_config.sends_board_config(medium):
+            self._dataSourceConfig["boardConfig"] = boardCfg
+            return True
+
+        result = self._biogapHandshake(boardCfg)
+        if not result.ok:
+            QMessageBox.critical(
+                self,
+                "BioGAP board configuration",
+                result.message,
+                buttons=QMessageBox.Retry,  # type: ignore
+                defaultButton=QMessageBox.Retry,  # type: ignore
+            )
+            return False
+
+        self._dataSourceConfig["boardConfig"] = boardCfg
+        return True
 
     def _prefill(self, dataSourceConfig: dict):
         """Pre-fill the form with the provided configuration."""
@@ -529,3 +828,36 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
 
         if "plotAfterRun" in dataSourceConfig:
             self.plotAfterRunCheckBox.setChecked(bool(dataSourceConfig["plotAfterRun"]))
+
+        # 4. BioGAP: medium/options/ticks, without reloading the configured module
+        if self._isBiogapSelected():
+            self._biogapPrefill(dataSourceConfig)
+        else:
+            self._updateBiogapVisibility()
+
+    def _biogapPrefill(self, dataSourceConfig: dict) -> None:
+        entry = board_config.find_entry(self._biogapCatalog, dataSourceConfig["interfacePath"])
+        boardCfg = dataSourceConfig.get("boardConfig") or board_config.default_board_config()
+        medium = boardCfg["medium"]
+        choice = (
+            "wifi" if medium == board_config.MEDIUM_WIFI
+            else "sd" if medium in (
+                board_config.MEDIUM_SD, board_config.MEDIUM_SD_BLE, board_config.MEDIUM_SD_BLE_PREVIEW
+            )
+            else "ble"
+        )
+        self._biogapSuppress = True
+        try:
+            self.biogapMediumComboBox.setCurrentIndex(self.biogapMediumComboBox.findData(choice))
+            self.biogapPreviewCheckBox.setChecked(medium == board_config.MEDIUM_SD_BLE_PREVIEW)
+            self.biogapSdNoteCheckBox.setChecked(bool(boardCfg.get("sdNote", False)))
+            if choice == "wifi" and boardCfg.get("donglePort"):
+                self._biogapUpdateOptions()  # fills the port list
+                self.biogapDonglePortComboBox.setCurrentText(boardCfg["donglePort"])
+            for mod, cb in self.biogapModalityCheckBoxes.items():
+                cb.setChecked(entry is not None and mod in entry.modalities)
+        finally:
+            self._biogapSuppress = False
+        self._updateBiogapVisibility()
+        # Medium sync may have rebuilt the data source widget
+        self._configWidget.prefill(dataSourceConfig)
