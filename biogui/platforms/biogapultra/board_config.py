@@ -13,7 +13,9 @@ Runtime communication medium for BioGAP-Ultra (SET_BOARD_CONFIG, opcode 52).
 - ``[52, medium, exg]`` command, prefixed to SD start sequences
 - Dongle handshake (SD / WiFi only): send 52, wait for ``[0x34, result, active_medium]``
 - BLE (default) sends no 52 at all: backward compatible with old fw (main),
-  where 52 is not a command and reaches the WULPUS raw-config path
+  where 52 is not a command and reaches the WULPUS raw-config path.
+  Exception: a board this BioGUI session moved off BLE gets ``[52, BLE]``
+  when BLE is chosen again (see ``needs_ble_restore``)
 - Medium / preview flag stored in sigInfo extras
 
 Board config dict (``dataSourceConfig["boardConfig"]``):
@@ -200,9 +202,29 @@ def sends_board_config(medium: int) -> bool:
       into the WULPUS raw-config path (default:), and after any US session
       re-arms the MSP430 (HOST_LINK_RDY) -> must not see 52
     - SD / WiFi: need the new fw anyway -> handshake at OK
-    - Side effect: after an SD/WiFi session, BLE needs a board reboot
+    - Switching back: see needs_ble_restore()
     """
     return medium != MEDIUM_BLE
+
+
+# Dongle ports whose board this BioGUI session moved off BLE (52 answered OK).
+# The firmware keeps the last medium until reboot, so BLE chosen afterwards
+# needs [52, BLE]. Only these ports get it: a board that never left BLE, and
+# old firmware (which never answers OK), still see no 52.
+_ports_off_ble: set[str] = set()
+
+
+def note_medium_set(port: str, medium: int) -> None:
+    """Record a medium the board confirmed (0x34 OK) on this dongle port."""
+    if medium == MEDIUM_BLE:
+        _ports_off_ble.discard(port)
+    else:
+        _ports_off_ble.add(port)
+
+
+def needs_ble_restore(port: str, medium: int) -> bool:
+    """BLE chosen for a board this session moved to SD/WiFi: send [52, BLE] at OK."""
+    return medium == MEDIUM_BLE and port in _ports_off_ble
 
 
 def sends_board_config_in_start_seq(medium: int) -> bool:

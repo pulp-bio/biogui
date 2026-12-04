@@ -70,13 +70,14 @@ _WULPUS_META_CNT_OFF = 1    # frame counter (uint16 LE)
 _WULPUS_META_TS_OFF  = 3    # microsecond timestamp (uint32 LE)
 
 
-packetSize: int = _BLE_PACKET_SIZE
-
-headerByte: int = 0x55
-"""Expected first byte of each packet when using TCP client data source to detect and resync from a misaligned stream."""
-
-tailerByte: int = 0xAA
-"""Expected last byte of each packet when using TCP client data source to detect and resync from a misaligned stream."""
+packetSize: list[tuple[int, int]] = [
+    (_EXG_HEADER, _BLE_PACKET_SIZE),
+    *[(h, _BLE_PACKET_SIZE) for h in _BLE_WULPUS_HEADERS],
+]
+"""Packet size per header byte (ExG 0x55, WULPUS chunks 0x10-0x13, all 211 B):
+the serial source frames and resyncs on this table. No headerByte/tailerByte:
+this is the BLE interface (Wi-Fi is interface_biogapultra_emg_wulpus_pro_full),
+and on BLE a single 0x55/0xAA pair would reject every WULPUS chunk."""
 
 
 def _build_sig_info(wulpus_cfg: WulpusUssConfig, ads: ads_config.AdsConfig) -> tuple[dict, dict[int, str]]:
