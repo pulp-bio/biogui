@@ -21,6 +21,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from .. import data_sources
 from ..utils import DecodeFn, InterfaceModule, SigData
+from .data_source_utils import configure_transport
 from .signal_filters import SignalFilter, createFilter
 
 
@@ -530,14 +531,15 @@ class StreamingController(QObject):
                 "sigsConfigs",
                 "plotAfterRun",
                 "postRunPlotConfig",
+                "platformOptions",
             )
         }
         interfaceModule: InterfaceModule = dataSourceConfig["interfaceModule"]
         filePath: Path | None = dataSourceConfig.get("filePath", None)
         postRunPlotConfig = dataSourceConfig.get("postRunPlotConfig", None)
-        dataSourceWorkerArgs["packetSize"] = interfaceModule.packetSize
-        dataSourceWorkerArgs["startSeq"] = interfaceModule.startSeq
-        dataSourceWorkerArgs["stopSeq"] = interfaceModule.stopSeq
+        configure_transport(
+            interfaceModule, dataSourceWorkerArgs["dataSourceType"], dataSourceWorkerArgs
+        )
 
         # 1. Data source settings
         self._dataSourceWorker = data_sources.getDataSourceWorker(
