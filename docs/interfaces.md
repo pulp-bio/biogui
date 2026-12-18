@@ -64,6 +64,16 @@ Declaring only `headerByte` is weak: a payload byte can match it by coincidence,
 
 - `startReply`: `(header, length)` of a reply the device sends at the start of the stream (for example to a configuration command in `startSeq`). The serial data source drops it before packet framing.
 
+## Platform extensions
+
+A platform folder can add its own options to the data source dialog and react to start and stop, without changes to BioGUI core. Its package (`biogui/platforms/<name>/__init__.py`) defines a module-level `dataSourceExtension`, an instance of a `DataSourceExtension` subclass (`biogui/utils.py`):
+
+- `sectionClass`: a `DataSourceSection` widget shown in the dialog while one of the platform's interfaces is selected. It can fix the data source type, disable file saving, and validate on OK (storing its options under `"platformOptions"` in the data source configuration).
+- `configureInterfaceModule(interfaceModule, dataSourceConfig)`: adapts the interface module to those options (runs after `platformConfig`).
+- `displayTag`, `streamingStarted`, `streamingStopped`: a tag in the data source list and status bar messages.
+
+Platforms without `dataSourceExtension` are not affected.
+
 ## Example: Dummy Interface
 
 Here is a simplified example of an interface:
