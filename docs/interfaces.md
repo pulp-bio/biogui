@@ -36,6 +36,37 @@ Each entry of `sigInfo` may carry an `extras` dictionary whose `type` key select
 
 `"ultrasound"` and `"radar"` signals also read their geometry from `extras`; see `MModePlotMode` and `RadarPlotMode` in [`biogui/views/plot_modes`](https://github.com/pulp-bio/biogui/blob/main/biogui/views/plot_modes) for the keys each one expects. A radar signal carries one flat stream of frames, so its `fs` is the sample rate of that stream (`frame_rate * samples_per_frame`), not the frame rate.
 
+For a worked example of a multi-packet device, see `biogui/platforms/biogapultra/biogapultra_mmwave/`: it reassembles radar frames split across several BLE packets and exposes both the raw frames (`"radar"`) and derived waveforms (`"time-series"`) — phase and amplitude of the selected range bin, plus diagnostics.
+
+Note the amplitude signal's floor (`radar.AMP_FLOOR_DB`). A dB-valued signal needs one: the magnitude it takes the logarithm of can legitimately reach exactly zero, and a single `-inf` or `-760 dB` sample sets the plot's y-range for the whole window, flattening everything real. Clamp to a value below the noise floor rather than to the smallest representable float.
+
+## Two packet types on one link
+
+When a device streams more than one sensor over the same connection, declare `packetSize` as a list of `(headerByte, size)` pairs instead of an `int`, and dispatch on `data[0]` inside `decodeFn`. Return the **full** signal set every time, leaving the other sensor's arrays empty.
+
+Two interfaces do this with the mmWave radar:
+
+| Interface | Packet types | Bus contention |
+| --- | --- | --- |
+| `biogapultra_exg_mmwave` | EEG `0x55` (211 B) + radar `0x60` (244 B) | both on SPI_A, arbitrated in firmware |
+| `biogapultra_imu_mmwave` | IMU `0x56` (236 B) + radar `0x60` (244 B) | none — IMU is on I²C |
+
+Note how the decoding they share with the standalone radar interface lives in a plain module — `biogapultra_mmwave/radar.py` — imported with a normal absolute import. Only files named `interface_*.py` are treated as interfaces, so helper modules can sit alongside them, and putting the shared state in a class (rather than module globals) keeps several interfaces from interfering.
+
+## Runtime-configurable interfaces
+
+An interface can expose a settings dialog by defining a `platformConfig`. BioGUI opens it before acquisition, and again from the source's inline configure action. The contract is one callable:
+
+```python
+configureInterfaceModule(parent: QWidget, module: InterfaceModule) -> InterfaceModule | None
+```
+
+Return `None` to cancel, or a **completely rebuilt** `InterfaceModule` — settings usually affect `startSeq` (command bytes), `sigInfo` (`fs`, channel counts) and `decodeFn` together, so rebuilding all three keeps them consistent. Build it with `dataclasses.replace(module, ...)` so the optional fields (framing, `tcpPacketSize`, ...) are kept.
+
+The radar interfaces show a compact way to do this. Settings live in a frozen dataclass, are stashed in `sigInfo[...]["extras"]` so the dialog can prefill from what is actually running, and `decodeFn` is a closure over a freshly constructed decoder — which also guarantees no stale phase-unwrap state survives a settings change. `radar_config_widget.makeConfigureFn(title, buildModule)` turns a `(settings) -> InterfaceModule` builder into the callable above, so each of the three interfaces needs only its own builder.
+
+This is deliberately lighter than WULPUS's approach in `biogapultra_exg_wulpus_pro`, which rebuilds `decodeFn` with `types.FunctionType` and a patched `__globals__`. A closure is enough when the decoder's state is already encapsulated in an object.
+
 ## Optional Variables
 
 All of these are optional; without them the data sources behave exactly as before.

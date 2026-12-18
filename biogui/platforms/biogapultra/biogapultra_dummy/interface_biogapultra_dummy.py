@@ -38,8 +38,9 @@ packetSize: int = 211
 """Number of bytes in each packet (DUMMY_SENSOR_PCKT_SIZE)."""
 
 startSeq: list[bytes | float] = [
-    bytes([243]),  # START_DUMMY_STREAMING
+    bytes([243]),           # START_DUMMY_STREAMING
     0.2,
+    bytes([238]),           # CMD_SENT            0xEE
 ]
 """Commands to start dummy-sensor streaming."""
 
@@ -71,3 +72,9 @@ def decodeFn(data: bytes) -> dict[str, np.ndarray]:
         "counter": np.array([[counter]], dtype=np.uint16),
         "timestamp": np.array([[timestamp]], dtype=np.uint32),
     }
+
+# Data-source dialog: interface auto-selected from these (no file-name parsing).
+# - modalities: sensing ticks this interface streams
+# - medium: "ble" (BLE dongle / SD) or "wifi" (TCP, `_full` framing)
+modalities: set[str] = {"dummy"}
+medium: str = "ble"
