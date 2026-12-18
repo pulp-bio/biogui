@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import types
 from typing import Any, Callable
 
@@ -15,6 +16,11 @@ from biogui.utils import InterfaceModule
 
 # Must match WULPUS_PLATFORM.id in biogui.platforms.wulpus_pro.
 WULPUS_PLATFORM_ID = "wulpus_pro"
+
+# BioGAP-Ultra command dispatcher opcodes (START/STOP_WULPUS_STREAMING). Interfaces
+# that declare them keep them when the config dialog rebuilds the sequences.
+_CMD_START_WULPUS = bytes([41])
+_CMD_STOP_WULPUS = bytes([42])
 
 from .protocol import (
     ACQ_LENGTH_SAMPLES,
@@ -180,13 +186,13 @@ def isolate_wulpus_interface_module(interface_module: InterfaceModule) -> Interf
         config_to_signal_name,
     )
 
-    return InterfaceModule(
-        packetSize=interface_module.packetSize,
+    # replace(): keeps the optional fields (framing, TCP packet size)
+    return dataclasses.replace(
+        interface_module,
         startSeq=copy.deepcopy(interface_module.startSeq),
         stopSeq=copy.deepcopy(interface_module.stopSeq),
         sigInfo=sig_info,
         decodeFn=isolated,
-        platformConfig=interface_module.platformConfig,
     )
 
 
@@ -218,12 +224,19 @@ def build_interface_module(
     decode_fn = interface_module.decodeFn
     decode_globals = getattr(decode_fn, "__globals__", {})
 
-    start_seq = [
+    start_seq: list[bytes | float] = [
         wulpus_config.get_restart_package(),
         0.5,
         wulpus_config.get_conf_package(),
     ]
-    stop_seq = [wulpus_config.get_restart_package()]
+    stop_seq: list[bytes | float] = [wulpus_config.get_restart_package()]
+    # BioGAP-Ultra: the opcode goes first, as its own message (the firmware reads
+    # only its first byte). Without STOP_WULPUS_STREAMING the firmware never runs
+    # wulpus_stop(), and the restart package resumes streaming.
+    if _CMD_START_WULPUS in interface_module.startSeq:
+        start_seq = [_CMD_START_WULPUS, 0.5, *start_seq]
+    if _CMD_STOP_WULPUS in interface_module.stopSeq:
+        stop_seq = [_CMD_STOP_WULPUS, 0.5, *stop_seq]
 
     num_us_samples = _resolve_num_us_samples(decode_globals, wulpus_config)
     accelerometer_enabled = is_accelerometer_enabled_from_config(wulpus_config)
@@ -300,13 +313,12 @@ def build_interface_module(
         config_to_signal_name,
     )
 
-    return InterfaceModule(
-        packetSize=interface_module.packetSize,
+    return dataclasses.replace(
+        interface_module,
         startSeq=start_seq,
         stopSeq=stop_seq,
         sigInfo=sig_info,
         decodeFn=isolated_decode,
-        platformConfig=interface_module.platformConfig,
     )
 
 
