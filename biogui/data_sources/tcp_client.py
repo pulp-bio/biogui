@@ -139,6 +139,19 @@ class TCPClientDataSourceWorker(DataSourceWorker):
         TCP port.
     waitStartToken : bytes or None, default=None
         Optional token to wait for in the incoming stream before parsing packets.
+    headerByte : int or None, default=None
+        Expected value of each packet's first byte. If provided, a packet whose
+        first byte doesn't match is treated as a misalignment: one byte is
+        dropped and parsing retries from there instead of accepting a corrupt
+        frame. Only meaningful when packetSize is a plain int (the list form
+        already validates the header while looking up the packet size).
+    tailerByte : int or None, default=None
+        Expected value of each packet's last byte. If provided, checked the
+        same way as headerByte -- this is what actually detects and recovers
+        from a stream that has drifted out of alignment with real packet
+        boundaries, which a header check alone cannot catch on its own if a
+        data byte happens to collide with the header value. Fixed-size packets
+        only, like headerByte.
 
     Attributes
     ----------
@@ -170,12 +183,17 @@ class TCPClientDataSourceWorker(DataSourceWorker):
         host: str,
         port: int,
         waitStartToken: Optional[bytes] = None,
+        headerByte: Optional[int] = None,
+        tailerByte: Optional[int] = None,
     ) -> None:
         super().__init__(packetSize, startSeq, stopSeq)
 
         self._host = host
         self._port = int(port)
         self._start_tok = waitStartToken
+        self._header_byte = headerByte
+        self._tailer_byte = tailerByte
+        self._resync_drops = 0
 
         self._sock = QTcpSocket(self)
         self._sock.connected.connect(self._on_connected)
@@ -200,6 +218,7 @@ class TCPClientDataSourceWorker(DataSourceWorker):
         self._manual_close = False
         self._guard = False
         self._buf.clear()
+        self._resync_drops = 0
         self._waiting_token = bool(self._start_tok)
         self._backoff_s = 0.5
         QMetaObject.invokeMethod(self, "_connect", Qt.QueuedConnection)
@@ -213,8 +232,8 @@ class TCPClientDataSourceWorker(DataSourceWorker):
         if self._sock.state() == QAbstractSocket.ConnectedState:
             for c in self._stopSeq:
                 if isinstance(c, (bytes, bytearray)):
-                    self._sock.write(c)
-                    self._sock.flush()
+                    if not self._write_and_drain(c):
+                        break
                 elif isinstance(c, float):
                     QThread.msleep(int(c * 1000))
 
@@ -242,15 +261,51 @@ class TCPClientDataSourceWorker(DataSourceWorker):
 
         for c in self._startSeq:
             if isinstance(c, (bytes, bytearray)):
-                self._sock.write(c)
-                self._sock.flush()
+                sent = self._write_and_drain(c)
             elif isinstance(c, int):
-                self._sock.write(bytes([c]))
-                self._sock.flush()
+                sent = self._write_and_drain(bytes([c]))
             elif isinstance(c, float):
                 QThread.msleep(int(c * 1000))
+                continue
+            else:
+                continue
+            if not sent:
+                # Don't start streaming half-configured: drop the connection and
+                # reconnect, which resends the whole start sequence
+                logger.error("TCP client: start sequence aborted, reconnecting")
+                self._sock.abort()
+                self._retry.start(int(self._backoff_s * 1000))
+                return
 
         self._guard = True
+
+    def _write_and_drain(self, data: bytes, timeout_ms: int = 1000) -> bool:
+        """
+        Write one command and wait until it has left the socket.
+
+        - Commands go out one at a time (the socket has the low-delay option set),
+          not queued behind each other: some receivers recognize a command or
+          marker by its length
+        - Bounded: gives up after ``timeout_ms`` or as soon as the connection is
+          gone, so a link drop mid-sequence cannot hang the worker thread
+
+        Returns
+        -------
+        bool
+            True if all bytes were written, False on timeout or disconnect.
+        """
+        self._sock.write(data)
+        self._sock.flush()
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while self._sock.bytesToWrite() > 0:
+            if self._sock.state() != QAbstractSocket.ConnectedState:
+                logger.error("TCP client: connection lost while sending a command")
+                return False
+            if time.monotonic() >= deadline:
+                logger.error("TCP client: timeout while sending a command (%d ms)", timeout_ms)
+                return False
+            self._sock.waitForBytesWritten(100)
+        return True
 
     def _on_disconnected(self) -> None:
         logger.info("TCP client disconnected")
@@ -320,12 +375,37 @@ class TCPClientDataSourceWorker(DataSourceWorker):
                         break
                 if packet_size is None:
                     self._buf.remove(0, 1)
+                    self._resync_drops += 1
                     continue
             else:
                 packet_size = self._packetSize
+                if self._header_byte is not None and buffer_header != self._header_byte:
+                    # Not aligned on a real packet start -- drop one byte and
+                    # look again rather than blindly trusting a fixed stride.
+                    self._buf.remove(0, 1)
+                    self._resync_drops += 1
+                    continue
 
             if self._buf.size() < packet_size:
                 return
+
+            # Fixed-size packets only: in a (header, size) table each packet
+            # type can end differently
+            if self._tailer_byte is not None and isinstance(self._packetSize, int):
+                tail = int.from_bytes(self._buf[packet_size - 1])
+                if tail != self._tailer_byte:
+                    # A header byte can match by coincidence; the tailer
+                    # landing where expected is what confirms alignment.
+                    self._buf.remove(0, 1)
+                    self._resync_drops += 1
+                    continue
+
+            if self._resync_drops:
+                logger.warning(
+                    "TCP client resynced after dropping %d byte(s) to realign with packet framing",
+                    self._resync_drops,
+                )
+                self._resync_drops = 0
 
             # Generate timestamp
             ts = time.time()

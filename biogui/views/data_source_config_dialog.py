@@ -38,7 +38,12 @@ from biogui.platforms.wulpus_pro.runtime import (
     isolate_wulpus_interface_module as isolate_wulpus_pro_interface_module,
 )
 from biogui.ui.ui_data_source_config_dialog import Ui_DataSourceConfigDialog
-from biogui.utils import InterfaceModule, PlatformConfig
+from biogui.utils import (
+    DataSourceSection,
+    InterfaceModule,
+    PlatformConfig,
+    getDataSourceExtension,
+)
 
 
 def _is_bundled_interface_path(interface_path: Path) -> bool:
@@ -295,7 +300,7 @@ def _loadInterfaceFromFile(filePath: Path) -> tuple[InterfaceModule | None, str]
                 f'Signal "{sigName}": "extras" dictionary must contain a "type" key.',
             )
 
-        validTypes = ("ultrasound", "time-series")
+        validTypes = ("ultrasound", "time-series", "radar")
         if sigData["extras"]["type"] not in validTypes:
             return (
                 None,
@@ -309,6 +314,11 @@ def _loadInterfaceFromFile(filePath: Path) -> tuple[InterfaceModule | None, str]
         sigInfo=module.sigInfo,
         decodeFn=module.decodeFn,
         platformConfig=platformConfig,
+        headerByte=getattr(module, "headerByte", None),
+        tailerByte=getattr(module, "tailerByte", None),
+        tcpPacketSize=getattr(module, "tcpPacketSize", None),
+        tcpStartSeqEnd=getattr(module, "tcpStartSeqEnd", None),
+        startReply=getattr(module, "startReply", None),
     )
     interface_module = _isolate_platform_interface_module(interface_module)
 
@@ -407,6 +417,10 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
         self.plotAfterRunCheckBox = QCheckBox("Enable post-run plotting", self.fileSavingGroupBox)
         self.formLayout_2.addRow(self.plotAfterRunCheckBox)
 
+        # Platform sections (opt-in, see DataSourceExtension), created on first use
+        self._platformSections: dict[type[DataSourceSection], DataSourceSection] = {}
+        self._platformSection: DataSourceSection | None = None
+
         # Pre-fill with provided configuration
         if kwargs:
             self._prefill(kwargs)
@@ -475,6 +489,45 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
         self._dataSourceConfig["interfaceModule"] = interfaceModule
         if fromBrowsing:
             self.interfaceModulePathLabel.setText(str(interfacePath))
+        self._updatePlatformSection(interfacePath)
+
+    def _updatePlatformSection(self, interfacePath: Path) -> None:
+        """Show the section of the interface's platform, if it has one."""
+        extension = getDataSourceExtension(interfacePath)
+        sectionClass = extension.sectionClass if extension is not None else None
+        if self._platformSection is not None and type(self._platformSection) is not sectionClass:
+            self._platformSection.setVisible(False)
+            self._platformSection = None
+        if sectionClass is None:
+            self.dataSourceComboBox.setEnabled(True)
+            self.fileSavingGroupBox.setEnabled(True)
+            return
+
+        section = self._platformSections.get(sectionClass)
+        if section is None:
+            section = sectionClass(self)
+            section.changed.connect(self._applyPlatformSection)
+            # Below the interface/source form, above the source-specific widget
+            self.verticalLayout.insertWidget(1, section)
+            self._platformSections[sectionClass] = section
+        self._platformSection = section
+        section.setVisible(True)
+        section.setInterfacePath(interfacePath)
+        self._applyPlatformSection()
+
+    def _applyPlatformSection(self) -> None:
+        """Apply the section's data source type and file saving constraints."""
+        section = self._platformSection
+        if section is None:
+            return
+        forcedType = section.forcedDataSourceType()
+        if forcedType is not None and self.dataSourceComboBox.currentText() != forcedType:
+            self.dataSourceComboBox.setCurrentText(forcedType)
+        self.dataSourceComboBox.setEnabled(forcedType is None)
+        fileSavingAllowed = section.fileSavingAllowed()
+        if not fileSavingAllowed:
+            self.fileSavingGroupBox.setChecked(False)
+        self.fileSavingGroupBox.setEnabled(fileSavingAllowed)
 
     def _browseInterfaceModule(self) -> Path | None:
         """Browse files to select the module containing the decode function."""
@@ -515,6 +568,13 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
 
     def _validateDialog(self) -> None:
         """Validate user input in the form."""
+        # Keep only the interface: keys from an earlier attempt that was refused
+        # (another source type, file saving turned off since) must not stay
+        self._dataSourceConfig = {
+            k: v
+            for k, v in self._dataSourceConfig.items()
+            if k in ("interfacePath", "interfaceModule")
+        }
         # 1. Interface module
         if "interfaceModule" not in self._dataSourceConfig:
             QMessageBox.critical(
@@ -574,6 +634,23 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
 
         self._dataSourceConfig["plotAfterRun"] = self.plotAfterRunCheckBox.isChecked()
 
+        # 4. Platform section (e.g. a device handshake); on error the dialog stays open
+        self._dataSourceConfig.pop("platformOptions", None)
+        if self._platformSection is not None:
+            outFilePath = (self._outDirPath or paths.DATARUNTIME_DIR) / (
+                self.fileNameTextField.text() or "run"
+            )
+            errMessage = self._platformSection.validate(self._dataSourceConfig, outFilePath)
+            if errMessage:
+                QMessageBox.critical(
+                    self,
+                    "Invalid signal configuration",
+                    errMessage,
+                    buttons=QMessageBox.Retry,  # type: ignore
+                    defaultButton=QMessageBox.Retry,  # type: ignore
+                )
+                return
+
         self.accept()
 
     def _prefill(self, dataSourceConfig: dict):
@@ -612,3 +689,10 @@ class DataSourceConfigDialog(QDialog, Ui_DataSourceConfigDialog):
 
         if "plotAfterRun" in dataSourceConfig:
             self.plotAfterRunCheckBox.setChecked(bool(dataSourceConfig["plotAfterRun"]))
+
+        # 4. Platform section
+        self._updatePlatformSection(interfacePath)
+        if self._platformSection is not None:
+            self._platformSection.prefill(dataSourceConfig)
+            # Its data source type may have replaced the source-specific widget
+            self._configWidget.prefill(dataSourceConfig)

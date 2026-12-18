@@ -50,7 +50,8 @@ from biogui.views import (
     SignalPlotWidget,
 )
 
-from ..utils import InterfaceModule, PlatformConfig, SigData
+from ..utils import InterfaceModule, PlatformConfig, SigData, getDataSourceExtension
+from .data_source_utils import configure_transport
 from .streaming_controller import StreamingController
 
 # Suffix from StreamingController.__str__ (unique dict key); strip for tree labels only.
@@ -371,6 +372,7 @@ class MainController(QObject):
         checkedDataSources = getCheckedDataSources(self.dataSourceModel)
         for checkedDataSource in checkedDataSources:
             self._streamingControllers[checkedDataSource].startStreaming()
+        self._notifyDataSourceExtensions(checkedDataSources, started=True)
 
     def stopStreaming(self) -> None:
         """Stop streaming."""
@@ -378,6 +380,7 @@ class MainController(QObject):
         checkedDataSources = getCheckedDataSources(self.dataSourceModel)
         for checkedDataSource in checkedDataSources:
             self._streamingControllers[checkedDataSource].stopStreaming()
+        self._notifyDataSourceExtensions(checkedDataSources, started=False)
 
         # Emit "stop" Qt Signal (for pluggable modules)
         self.streamingStopped.emit()
@@ -390,6 +393,20 @@ class MainController(QObject):
         self._mainWin.stopStreamingButton.setEnabled(False)
         self._mainWin.streamConfGroupBox.setEnabled(True)
         self._mainWin.moduleContainer.setEnabled(True)
+
+    def _notifyDataSourceExtensions(self, dataSourceIds: list[str], started: bool) -> None:
+        """Tell platform extensions (if any) that their data sources started or stopped."""
+        for dataSourceId in dataSourceIds:
+            dataSourceConfig = self._config.get(dataSourceId, {})
+            extension = getDataSourceExtension(dataSourceConfig.get("interfacePath"))
+            if extension is None:
+                continue
+            if started:
+                message = extension.streamingStarted(dataSourceId, dataSourceConfig)
+            else:
+                message = extension.streamingStopped(dataSourceId, dataSourceConfig)
+            if message:
+                self._mainWin.statusBar().showMessage(message)
 
     def _plotLatestCollectedRun(self) -> None:
         """Plot the newest collected .bio file for each stopped data source that has post-run plotting enabled."""
@@ -431,13 +448,14 @@ class MainController(QObject):
                 "filePath",
                 "plotAfterRun",
                 "postRunPlotConfig",
+                "platformOptions",
             )
         }
         interfaceModule = dataSourceConfig["interfaceModule"]
         filePath = dataSourceConfig.get("filePath", None)
-        dataSourceWorkerArgs["packetSize"] = interfaceModule.packetSize
-        dataSourceWorkerArgs["startSeq"] = interfaceModule.startSeq
-        dataSourceWorkerArgs["stopSeq"] = interfaceModule.stopSeq
+        configure_transport(
+            interfaceModule, dataSourceWorkerArgs["dataSourceType"], dataSourceWorkerArgs
+        )
         streamingController = StreamingController(
             dataSourceWorkerArgs,
             interfaceModule.decodeFn,
@@ -811,17 +829,21 @@ class MainController(QObject):
         """Run an optional curated platform configuration step and update the interface."""
         currentInterfaceModule = existingInterfaceModule or dataSourceConfig["interfaceModule"]
         platformConfig = self._getPlatformConfig(currentInterfaceModule)
-        if platformConfig is None:
-            return True
+        if platformConfig is not None:
+            configuredInterfaceModule = platformConfig.configureInterfaceModule(
+                self._mainWin,
+                currentInterfaceModule,
+            )
+            if configuredInterfaceModule is None:
+                return False
+            dataSourceConfig["interfaceModule"] = configuredInterfaceModule
 
-        configuredInterfaceModule = platformConfig.configureInterfaceModule(
-            self._mainWin,
-            currentInterfaceModule,
-        )
-        if configuredInterfaceModule is None:
-            return False
-
-        dataSourceConfig["interfaceModule"] = configuredInterfaceModule
+        # After the platform step: a rebuilt module must get the extension's changes too
+        extension = getDataSourceExtension(dataSourceConfig.get("interfacePath"))
+        if extension is not None:
+            dataSourceConfig["interfaceModule"] = extension.configureInterfaceModule(
+                dataSourceConfig["interfaceModule"], dataSourceConfig
+            )
         return True
 
     def _openInlineConfigDialogForDataSource(self, dataSourceId: str) -> None:
@@ -935,9 +957,10 @@ class MainController(QObject):
         display_transport = _strip_streaming_controller_instance_suffix(dataSourceId)
         interfacePath = dataSourceConfig.get("interfacePath", "")
         interfaceName = Path(str(interfacePath)).stem.replace("interface_", "")
-        if interfaceName:
-            return f"{display_transport} [{interfaceName}]"
-        return display_transport
+        label = f"{display_transport} [{interfaceName}]" if interfaceName else display_transport
+        extension = getDataSourceExtension(interfacePath)
+        tag = extension.displayTag(dataSourceConfig) if extension is not None else ""
+        return f"{label} [{tag}]" if tag else label
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """Open inline platform config when the row action button is clicked."""
