@@ -36,6 +36,34 @@ Each entry of `sigInfo` may carry an `extras` dictionary whose `type` key select
 
 `"ultrasound"` and `"radar"` signals also read their geometry from `extras`; see `MModePlotMode` and `RadarPlotMode` in [`biogui/views/plot_modes`](https://github.com/pulp-bio/biogui/blob/main/biogui/views/plot_modes) for the keys each one expects. A radar signal carries one flat stream of frames, so its `fs` is the sample rate of that stream (`frame_rate * samples_per_frame`), not the frame rate.
 
+## Optional Variables
+
+All of these are optional; without them the data sources behave exactly as before.
+
+### Framing bytes and resync
+
+A byte stream can lose sync: a dropped byte, or a port opened mid-stream. From then on every packet is cut across two real ones, the decoder rejects all of them, and the plots go empty with nothing logged. The serial and TCP client data sources recover from this if they know what a packet boundary looks like:
+
+- **`packetSize` as a list of `(header, size)`**: the header table identifies boundaries. An unrecognised first byte is dropped and the search continues. Nothing extra to declare.
+- **`packetSize` as an `int`**: declare the framing bytes, and each packet is checked before it is emitted:
+
+```python
+packetSize: int = 211
+headerByte: int = 0x55   # data[0]
+tailerByte: int = 0xAA   # data[packetSize - 1]
+```
+
+Declaring only `headerByte` is weak: a payload byte can match it by coincidence, and the tailer landing where expected is what confirms alignment. Once realigned, the data source logs how many bytes it dropped. The tailer is checked for fixed-size packets only: with a `(header, size)` table each packet type can end differently.
+
+### TCP client
+
+- `tcpPacketSize`: packet size (or `(header, size)` list) used instead of `packetSize` with the TCP client data source, for a device that adds framing on that link. `headerByte`/`tailerByte` then describe that framing and are not checked on the serial data source.
+- `tcpStartSeqEnd`: `bytes` sent as its own command after `startSeq`, with the TCP client data source only (for example the end-of-configuration marker of a Wi-Fi relay).
+
+### Serial
+
+- `startReply`: `(header, length)` of a reply the device sends at the start of the stream (for example to a configuration command in `startSeq`). The serial data source drops it before packet framing.
+
 ## Example: Dummy Interface
 
 Here is a simplified example of an interface:

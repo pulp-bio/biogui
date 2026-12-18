@@ -51,6 +51,7 @@ from biogui.views import (
 )
 
 from ..utils import InterfaceModule, PlatformConfig, SigData
+from .data_source_utils import configure_transport
 from .streaming_controller import StreamingController
 
 # Suffix from StreamingController.__str__ (unique dict key); strip for tree labels only.
@@ -435,9 +436,9 @@ class MainController(QObject):
         }
         interfaceModule = dataSourceConfig["interfaceModule"]
         filePath = dataSourceConfig.get("filePath", None)
-        dataSourceWorkerArgs["packetSize"] = interfaceModule.packetSize
-        dataSourceWorkerArgs["startSeq"] = interfaceModule.startSeq
-        dataSourceWorkerArgs["stopSeq"] = interfaceModule.stopSeq
+        configure_transport(
+            interfaceModule, dataSourceWorkerArgs["dataSourceType"], dataSourceWorkerArgs
+        )
         streamingController = StreamingController(
             dataSourceWorkerArgs,
             interfaceModule.decodeFn,

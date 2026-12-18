@@ -47,6 +47,23 @@ class InterfaceModule:
     decodeFn: DecodeFn
     platformConfig: PlatformConfig | None = None
 
+    # Optional fields: their defaults leave every data source as it was.
+    headerByte: int | None = None
+    """Expected first byte of each packet; the serial and TCP client data sources
+    drop bytes until it matches, to recover from a misaligned stream."""
+    tailerByte: int | None = None
+    """Expected last byte of each packet, checked the same way (see headerByte)."""
+    tcpPacketSize: int | list[tuple[int, int]] | None = None
+    """Packet size used instead of packetSize with the TCP client data source,
+    for devices that add framing on that link. headerByte/tailerByte then
+    describe that framing and are not checked on the serial data source."""
+    tcpStartSeqEnd: bytes | None = None
+    """Sent as its own command after startSeq, with the TCP client data source only
+    (e.g. the end-of-configuration marker of a Wi-Fi relay)."""
+    startReply: tuple[int, int] | None = None
+    """(header, length) of a command reply the device sends at the start of a serial
+    stream; the serial data source drops it before packet framing."""
+
 
 @dataclass
 class SigData:
